@@ -53,3 +53,5 @@ sudo docker compose --project-directory /opt/devops-final ps
 ## Запуски CI
 
 Результаты проверок lint, test и build-and-push доступны на [вкладке Actions](https://github.com/alexandrnix1/devops-final/actions).
+
+[Прогон на Ubuntu](https://github.com/alexandrnix1/devops-final/actions/runs/46934566707/job/143652529254) подтверждает доступ к трём маршрутам, сбор метрик Prometheus, источник данных Grafana и два запуска Ansible. Повторный запуск дал changed=0 и failed=0.
