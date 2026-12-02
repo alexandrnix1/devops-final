@@ -1,0 +1,71 @@
+name: Verify Docker and Ansible
+on:
+  push:
+    branches: [verify/devops]
+permissions:
+  contents: read
+jobs:
+  kt2-docker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: verification/kt2
+    env:
+      POSTGRES_PASSWORD: ci-ephemeral-password
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and verify standalone container
+        run: |
+          docker build -t kt2-app:1.0 .
+          docker run -d --name kt2-check -p 127.0.0.1:3000:3000 kt2-app:1.0
+          test "$(curl -fsS --retry 15 --retry-connrefused http://127.0.0.1:3000/)" = 'Hello from KT2'
+          docker logs kt2-check
+          docker rm -f kt2-check
+      - name: Verify Compose services and PostgreSQL volume persistence
+        run: |
+          docker compose up -d --wait
+          docker compose ps
+          curl -fsS http://127.0.0.1:3000/
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U kt2 -d kt2 -c 'CREATE TABLE demo (id integer PRIMARY KEY); INSERT INTO demo VALUES (42);'
+          docker compose down
+          docker compose up -d --wait
+          result=$(docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -At -U kt2 -d kt2 -c 'SELECT id FROM demo;')
+          printf 'PostgreSQL record after restart: %s\n' "$result"
+          test "$result" = '42'
+      - name: Stop Compose
+        if: always()
+        run: docker compose down
+  kt4-ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Ansible
+        run: |
+          python -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+      - name: Deploy and check idempotence
+        run: |
+          ansible-galaxy collection install -r requirements.yml
+          ansible-playbook -i localhost, deploy.yml --syntax-check
+          ansible-playbook -i localhost, deploy.yml
+          ansible-playbook -i localhost, deploy.yml | tee "$RUNNER_TEMP/ansible-repeat.log"
+          grep -E 'localhost +:.*changed=0 .*failed=0' "$RUNNER_TEMP/ansible-repeat.log"
+          sudo docker compose --project-directory /opt/devops-final ps
+      - name: Check HTTP, Prometheus and Grafana
+        run: |
+          test "$(curl -fsS http://127.0.0.1:3000/)" = 'DevOps Final Project'
+          curl -fsS http://127.0.0.1:3000/health | jq -e '.status == "ok"'
+          curl -fsS http://127.0.0.1:3000/metrics > "$RUNNER_TEMP/metrics"
+          grep -E '^(process_cpu_seconds_total|http_requests_total\{)' "$RUNNER_TEMP/metrics"
+          for attempt in {1..20}; do
+            curl -fsS http://127.0.0.1:9090/api/v1/targets > "$RUNNER_TEMP/targets.json"
+            if jq -e '.data.activeTargets[] | select(.labels.job == "app" and .health == "up") | {scrapeUrl,health}' "$RUNNER_TEMP/targets.json"; then
+              break
+            fi
+            sleep 3
+          done
+          jq -e '.data.activeTargets[] | select(.labels.job == "app" and .health == "up")' "$RUNNER_TEMP/targets.json" > /dev/null
+          grafana_password=$(sudo sed -n 's/^GRAFANA_ADMIN_PASSWORD=//p' /opt/devops-final/.env)
+          curl -fsS --retry 15 --retry-connrefused -u "admin:$grafana_password" http://127.0.0.1:3001/api/datasources/uid/prometheus | jq -e 'select(.type == "prometheus") | {name,type,url}'
+
