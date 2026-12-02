@@ -18,14 +18,17 @@ jobs:
         run: |
           docker build -t kt2-app:1.0 .
           docker run -d --name kt2-check -p 127.0.0.1:3000:3000 kt2-app:1.0
-          test "$(curl -fsS --retry 15 --retry-connrefused http://127.0.0.1:3000/)" = 'Hello from KT2'
+          reply=$(curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 http://127.0.0.1:3000/)
+          printf 'HTTP response: %s\n' "$reply"
+          test "$reply" = 'Hello from KT2'
           docker logs kt2-check
           docker rm -f kt2-check
       - name: Verify Compose services and PostgreSQL volume persistence
         run: |
           docker compose up -d --wait
           docker compose ps
-          curl -fsS http://127.0.0.1:3000/
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/
+          echo
           docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U kt2 -d kt2 -c 'CREATE TABLE demo (id integer PRIMARY KEY); INSERT INTO demo VALUES (42);'
           docker compose down
           docker compose up -d --wait
