@@ -1,0 +1,116 @@
+---
+- name: Deploy DevOps Final
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars:
+    deploy_dir: /opt/devops-final
+    docker_dist: "{{ ansible_facts.distribution | lower }}"
+    docker_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_facts.architecture, '') }}"
+  tasks:
+    - name: Check for Docker Compose
+      ansible.builtin.command: docker compose version
+      register: compose_version
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker Engine and Compose when needed
+      when: compose_version.rc != 0
+      block:
+        - name: Check supported platform for Docker installation
+          ansible.builtin.assert:
+            that:
+              - docker_dist in ['ubuntu', 'debian']
+              - docker_arch | length > 0
+            fail_msg: Use Debian or Ubuntu amd64/arm64, or supply an installed Docker Compose v2.
+
+        - name: Install apt prerequisites
+          ansible.builtin.apt:
+            name: [ca-certificates, python3-apt]
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Create apt keyrings directory
+          ansible.builtin.file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: '0755'
+
+        - name: Fetch Docker apt key
+          ansible.builtin.get_url:
+            url: "https://download.docker.com/linux/{{ docker_dist }}/gpg"
+            dest: /etc/apt/keyrings/docker.asc
+            mode: '0644'
+
+        - name: Configure Docker apt repository
+          ansible.builtin.apt_repository:
+            repo: "deb [arch={{ docker_arch }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/{{ docker_dist }} {{ ansible_facts.distribution_release }} stable"
+            filename: docker
+            state: present
+
+        - name: Install Docker packages
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+            state: present
+
+    - name: Ensure Docker is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create deployment directory
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy Compose, Prometheus and app build context
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: "{{ deploy_dir }}/{{ item }}"
+        mode: '0644'
+      loop:
+        - docker-compose.yml
+        - prometheus.yml
+        - Dockerfile
+        - .dockerignore
+        - package.json
+        - package-lock.json
+        - app.js
+        - server.js
+      register: runtime_files
+
+    - name: Provision Grafana
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/grafana/"
+        dest: "{{ deploy_dir }}/grafana/"
+        mode: '0644'
+        directory_mode: '0755'
+
+    - name: Initialize Grafana password once
+      ansible.builtin.copy:
+        dest: "{{ deploy_dir }}/.env"
+        content: "GRAFANA_ADMIN_PASSWORD={{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}\n"
+        mode: '0600'
+        force: false
+      no_log: true
+
+    - name: Start the Compose stack and wait for readiness
+      community.docker.docker_compose_v2:
+        project_src: "{{ deploy_dir }}"
+        state: present
+        pull: missing
+        build: "{{ 'always' if runtime_files.changed else 'policy' }}"
+        recreate: auto
+        wait: true
+        wait_timeout: 120
+
+    - name: Check the HTTP API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/health
+        status_code: 200
+      register: health_reply
+      failed_when: health_reply.json.status | default('') != 'ok'
