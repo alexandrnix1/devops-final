@@ -49,3 +49,9 @@ sudo docker compose --project-directory /opt/devops-final ps
 ```
 
 Если ручной Compose-стек запущен на той же машине, остановите его командой `docker compose down` перед выполнением плейбука. Плейбук при необходимости ставит Docker, запускает службу, копирует файлы в /opt/devops-final и приводит Compose к состоянию running. Пароль Grafana создаётся один раз в /opt/devops-final/.env и сохраняется между запусками. При первом запуске ожидаются изменения. При втором с тем же кодом и запущенным стеком ожидается `changed=0`. Покажите оба PLAY RECAP и список сервисов. [Модуль Docker Compose для Ansible](https://docs.ansible.com/projects/ansible/latest/collections/community/docker/docker_compose_v2_module.html)
+
+## Запуски CI
+
+Результаты проверок lint, test и build-and-push доступны на [вкладке Actions](https://github.com/alexandrnix1/devops-final/actions).
+
+[Прогон на Ubuntu](https://github.com/alexandrnix1/devops-final/actions/runs/46934566707/job/143652529254) подтверждает доступ к трём маршрутам, сбор метрик Prometheus, источник данных Grafana и два запуска Ansible. Повторный запуск дал changed=0 и failed=0.
